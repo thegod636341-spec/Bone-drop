@@ -75,7 +75,7 @@ jobs:
           public class BoneDrop implements ClientModInitializer {
               private enum Step { OFF, OPEN, CATEGORY, ITEM, MORE, BUY, WAIT, DROP }
 
-              private static final int DELAY = 10;     // har click ke beech 10 tick (aadha second)
+              private static final int DELAY = 0;     // har click ke beech 10 tick (aadha second)
               private static final int TIMEOUT = 200;  // 10 second
 
               private Step step = Step.OFF;
