@@ -1,0 +1,220 @@
+name: Build BoneDrop
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.1'
+      - name: Project files banao
+        run: |
+          cat > settings.gradle <<'FILE_END'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'bonedrop'
+          FILE_END
+          cat > build.gradle <<'FILE_END'
+          plugins {
+              id 'net.fabricmc.fabric-loom' version '1.17-SNAPSHOT'
+          }
+          version = '1.0.0'
+          dependencies {
+              minecraft "com.mojang:minecraft:26.2"
+              implementation "net.fabricmc:fabric-loader:0.19.3"
+              implementation "net.fabricmc.fabric-api:fabric-api:0.154.0+26.2"
+          }
+          java {
+              toolchain { languageVersion = JavaLanguageVersion.of(25) }
+          }
+          FILE_END
+          mkdir -p src/main/resources
+          cat > src/main/resources/fabric.mod.json <<'FILE_END'
+          {
+            "schemaVersion": 1,
+            "id": "bonedrop",
+            "version": "1.0.0",
+            "name": "BoneDrop",
+            "environment": "client",
+            "entrypoints": { "client": ["bonedrop.BoneDrop"] },
+            "depends": { "fabricloader": ">=0.19.3", "minecraft": "~26.2", "java": ">=25", "fabric-api": "*" }
+          }
+          FILE_END
+          mkdir -p src/main/java/bonedrop
+          cat > src/main/java/bonedrop/BoneDrop.java <<'FILE_END'
+          package bonedrop;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import com.mojang.brigadier.arguments.IntegerArgumentType;
+          import java.util.Locale;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.inventory.AbstractContainerMenu;
+          import net.minecraft.world.inventory.ContainerInput;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.Items;
+
+          public class BoneDrop implements ClientModInitializer {
+              private enum Step { OFF, OPEN, CATEGORY, ITEM, MORE, BUY, WAIT, DROP }
+
+              private static final int DELAY = 10;     // har click ke beech 10 tick (aadha second)
+              private static final int TIMEOUT = 200;  // 10 second
+
+              private Step step = Step.OFF;
+              private int rounds, delay, waited;
+
+              @Override
+              public void onInitializeClient() {
+                  ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> dispatcher.register(
+                      ClientCommands.literal("bonedrop")
+                          .then(ClientCommands.literal("start")
+                              .executes(c -> start(1))
+                              .then(ClientCommands.argument("rounds", IntegerArgumentType.integer(1, 100))
+                                  .executes(c -> start(IntegerArgumentType.getInteger(c, "rounds")))))
+                          .then(ClientCommands.literal("stop")
+                              .executes(c -> { stop("Band kiya"); return 1; }))));
+                  KeyMapping button = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                      "key.bonedrop.toggle", InputConstants.KEY_J, KeyMapping.Category.MISC));
+                  ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+                      // J: band ho to 1 round chalu, chal raha ho to band
+                      while (button.consumeClick()) {
+                          if (step == Step.OFF) start(1);
+                          else stop("Band kiya");
+                      }
+                      tick(mc);
+                  });
+              }
+
+              private int start(int n) {
+                  Minecraft mc = Minecraft.getInstance();
+                  if (mc.player == null) return 0;
+                  for (int i = 0; i < 36; i++) {
+                      if (!mc.player.getInventory().getItem(i).isEmpty()) {
+                          stop("Pehle poori inventory khali karo");
+                          return 0;
+                      }
+                  }
+                  rounds = n;
+                  next(Step.OPEN);
+                  delay = 20; // chat band hone ka intezar
+                  say("Chalu: " + n + " round");
+                  return 1;
+              }
+
+              private void next(Step s) {
+                  step = s;
+                  delay = DELAY;
+                  waited = 0;
+              }
+
+              private void stop(String why) {
+                  step = Step.OFF;
+                  say(why);
+              }
+
+              private void say(String text) {
+                  Minecraft mc = Minecraft.getInstance();
+                  if (mc.player != null) mc.player.sendSystemMessage(Component.literal("[BoneDrop] " + text));
+              }
+
+              private void tick(Minecraft mc) {
+                  if (step == Step.OFF) return;
+                  if (mc.player == null || mc.gameMode == null) {
+                      step = Step.OFF;
+                      return;
+                  }
+                  if (delay > 0) { delay--; return; }
+                  if (++waited > TIMEOUT) {
+                      stop("Ruk gaya, step atak gaya: " + step);
+                      return;
+                  }
+                  switch (step) {
+                      case OPEN -> {
+                          mc.player.connection.sendCommand("shop");
+                          next(Step.CATEGORY);
+                      }
+                      case CATEGORY -> click(mc, "menu", "mob drops", false, Step.ITEM);
+                      case ITEM -> click(mc, "mob drops", "bone", true, Step.MORE);
+                      case MORE -> click(mc, "buying bone", "buy more", false, Step.BUY);
+                      case BUY -> click(mc, "buy stacks of bone", "36 stacks", true, Step.WAIT);
+                      case WAIT -> {
+                          // Buy par sirf ek baar click hota hai. Bone na aaye to timeout par band.
+                          for (int i = 0; i < 36; i++) {
+                              if (mc.player.getInventory().getItem(i).is(Items.BONE)) {
+                                  mc.player.closeContainer();
+                                  next(Step.DROP);
+                                  delay = 30; // saare stack aane ka intezar
+                                  return;
+                              }
+                          }
+                      }
+                      case DROP -> drop(mc);
+                      default -> { }
+                  }
+              }
+
+              private void click(Minecraft mc, String title, String name, boolean mustBeBone, Step after) {
+                  if (!(mc.gui.screen() instanceof AbstractContainerScreen<?> screen)) return;
+                  if (!lower(screen.getTitle()).contains(title)) return;
+                  AbstractContainerMenu menu = screen.getMenu();
+                  int shopSlots = menu.slots.size() - 36; // neeche ki apni inventory chhod do
+                  for (int i = 0; i < shopSlots; i++) {
+                      ItemStack stack = menu.slots.get(i).getItem();
+                      if (stack.isEmpty() || (mustBeBone && !stack.is(Items.BONE))) continue;
+                      if (!lower(stack.getHoverName()).contains(name)) continue;
+                      mc.gameMode.handleContainerInput(menu.containerId, i, 0, ContainerInput.PICKUP, mc.player);
+                      next(after);
+                      return;
+                  }
+              }
+
+              private void drop(Minecraft mc) {
+                  if (mc.gui.screen() != null) return;
+                  AbstractContainerMenu menu = mc.player.inventoryMenu;
+                  for (int i = 9; i <= 44; i++) { // sirf inventory aur hotbar
+                      if (menu.slots.get(i).getItem().is(Items.BONE)) {
+                          // button 1 + THROW = poora stack girao; sirf Bone
+                          mc.gameMode.handleContainerInput(menu.containerId, i, 1, ContainerInput.THROW, mc.player);
+                          delay = 3;
+                          waited = 0;
+                          return;
+                      }
+                  }
+                  if (--rounds > 0) {
+                      next(Step.OPEN);
+                      delay = 20;
+                  } else {
+                      stop("Kaam poora");
+                  }
+              }
+
+              private static String lower(Component c) {
+                  return c.getString().toLowerCase(Locale.ROOT);
+              }
+          }
+          FILE_END
+      - name: Mod banao
+        run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bonedrop-jar
+          path: build/libs/*.jar
+          
